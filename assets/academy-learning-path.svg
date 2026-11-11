@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 330">
+  <rect x="22" y="30" width="188" height="92" fill="#fffdf8" stroke="#8dcef9" stroke-width="3"/><rect x="272" y="30" width="188" height="92" fill="#fffdf8" stroke="#8dcef9" stroke-width="3"/>
+  <rect x="22" y="190" width="188" height="92" fill="#fffdf8" stroke="#8dcef9" stroke-width="3"/><rect x="272" y="190" width="188" height="92" fill="#fffdf8" stroke="#8dcef9" stroke-width="3"/>
+  <circle cx="54" cy="62" r="16" fill="#007adf"/><text x="49" y="68" fill="#fff" font-family="monospace" font-size="15">1</text><circle cx="304" cy="62" r="16" fill="#0d4388"/><text x="299" y="68" fill="#fff" font-family="monospace" font-size="15">2</text><circle cx="54" cy="222" r="16" fill="#007adf"/><text x="49" y="228" fill="#fff" font-family="monospace" font-size="15">3</text><circle cx="304" cy="222" r="16" fill="#0d4388"/><text x="299" y="228" fill="#fff" font-family="monospace" font-size="15">4</text>
+  <path d="M73 90h93M323 90h93M73 250h93M323 250h93" stroke="#d6e8f7" stroke-width="9"/>
+  <path d="M210 76h62M210 236h62" stroke="#8dcef9" stroke-width="3" stroke-dasharray="7 7"/>
+</svg>
