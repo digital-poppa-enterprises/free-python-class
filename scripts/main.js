@@ -2,39 +2,36 @@
  * main.js — Digital Poppa Academy
  * =================================
  * All client-side behaviour for the static site.
- * No framework, no build step — plain ES2017+ JavaScript.
+ * No framework, no build step - plain ES2017+ JavaScript.
  *
  * Sections:
  *   1. Setup / cached DOM references
  *   2. Mobile navigation menu
  *   3. Scroll-reveal animations (IntersectionObserver)
  *   4. Accordions (FAQ + Learning Path)
- *   5. Reservation form (validation + local success state)
+ *   5. Reservation form (validation + Apps Script submission)
  *   6. Desktop sticky-form dock updater
  *   7. Floating CTA button (mobile/tablet)
  *   8. Modal dialog (open / close / focus management)
  *
- * To add real form submissions (email or spreadsheet):
- *   Replace the handleFormSubmit() function body with a
- *   fetch() call to Formspree or Web3Forms. The validation
- *   step above it stays the same.
+ * Form submissions are stored by the configured Google Apps Script endpoint.
  */
 
 // Wrap everything in an IIFE so no variables leak to global scope.
 (() => {
 
-  // ============================================================
-  // 1. SETUP — cached references and constants
-  // ============================================================
+  // 1. SETUP - cached references and constants
 
   /** True when the OS/browser prefers reduced motion */
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  /** Pre-filled WhatsApp enquiry link so users land with context */
-  const whatsappUrl =
-    "https://wa.me/2348100702509?text=I%20am%20here%20to%20inquire%20about%20the%20free%20Python%20programming%20lessons";
+  const applicationEndpoint =
+    window.APP_CONFIG && window.APP_CONFIG.applicationEndpoint;
+  const pendingSubmissions = new Map();
+  let submissionInProgress = false;
+  let hasSubmitted = false;
 
-  // DOM references — queried once and reused
+  // DOM references - queried once and reused
   const header      = document.querySelector("[data-header]");
   const menuToggle  = document.querySelector(".menu-toggle");
   const mobileMenu  = document.querySelector("#mobile-menu");
@@ -45,12 +42,9 @@
   const reserveForm = document.querySelector(".registration-sheet");
   const finalCta    = document.querySelector(".final-cta");
 
-
-  // ============================================================
   // 2. MOBILE NAVIGATION MENU
   //    Toggle the [hidden] attribute and aria-expanded on click.
   //    Clicking any link inside the menu closes it automatically.
-  // ============================================================
 
   if (menuToggle && mobileMenu) {
     menuToggle.addEventListener("click", () => {
@@ -74,15 +68,12 @@
     });
   }
 
-
-  // ============================================================
   // 3. SCROLL-REVEAL ANIMATIONS
   //    Elements with class .reveal fade + slide in once they
   //    enter the viewport. .reveal-delay-{1-3} stagger siblings.
   //
   //    If the user prefers reduced motion OR IntersectionObserver
   //    is unavailable, every element is made visible immediately.
-  // ============================================================
 
   const revealItems = document.querySelectorAll(".reveal");
 
@@ -189,12 +180,21 @@
   //
   //    On submit:
   //      a) Validate required fields
-  //      b) Show a local success message with a WhatsApp CTA
-  //      c) Disable the submit button and make fields read-only
-  //
-  //    TO ADD REAL SUBMISSIONS replace the body of handleFormSubmit()
-  //    with a fetch() POST to Formspree or Web3Forms.
+  //      b) Post the form to Apps Script through a hidden iframe
+  //      c) Preserve answers on failure; clear the form after successful submission
   // ============================================================
+
+  function showFormError(form, message) {
+    const status = form.querySelector(".form-status");
+    status.className = "form-status is-error";
+    status.textContent = message;
+  }
+
+  function clearFormError(form) {
+    const status = form.querySelector(".form-status");
+    status.className = "form-status";
+    status.textContent = "";
+  }
 
   /**
    * Validate a form's required fields.
@@ -215,54 +215,163 @@
 
     if (firstInvalid) {
       firstInvalid.focus();
-      const status = form.querySelector(".form-status");
-      status.className = "form-status is-error";
-      status.textContent = "Please add the missing detail so we know how to follow up.";
+      showFormError(form, "Please add the missing detail so we know how to follow up.");
       return false;
     }
 
+    clearFormError(form);
     return true;
   }
 
+  function finishSubmission(requestId, success, responseReceived) {
+    const pending = pendingSubmissions.get(requestId);
+    if (!pending) return;
+
+    pendingSubmissions.delete(requestId);
+    window.clearTimeout(pending.timeout);
+    pending.frame.remove();
+    pending.button.disabled = false;
+    pending.button.textContent = pending.buttonLabel;
+    pending.form.removeAttribute("aria-busy");
+    submissionInProgress = false;
+
+    if (success) {
+      hasSubmitted = true;
+      const status = pending.form.querySelector(".form-status");
+      status.className = "form-status is-success";
+      status.textContent = "Your details have been saved. We'll be in touch soon.";
+      document.querySelectorAll(".js-reserve-form button[type=\"submit\"]")
+        .forEach((button) => { button.disabled = true; });
+      document.querySelectorAll(".js-reserve-form input, .js-reserve-form textarea")
+        .forEach((field) => { field.readOnly = true; });
+      if (floatingCta) floatingCta.classList.remove("is-visible");
+      window.setTimeout(() => {
+        pending.form.reset();
+        status.className = "form-status";
+        status.textContent = "";
+        document.querySelectorAll(".js-reserve-form button[type=\"submit\"]")
+          .forEach((button) => { button.disabled = false; });
+        document.querySelectorAll(".js-reserve-form input, .js-reserve-form textarea")
+          .forEach((field) => {
+            field.readOnly = false;
+            field.removeAttribute("aria-invalid");
+          });
+        hasSubmitted = false;
+        updateFloatingCta();
+      }, 3000);
+      return;
+    }
+
+    showFormError(
+      pending.form,
+      responseReceived
+        ? "We couldn't save your details. Please try again or contact us directly."
+        : "We couldn't confirm whether your details were saved. Please contact us before trying again."
+    );
+  }
+
+  window.addEventListener("message", (event) => {
+    const result = event.data;
+    if (!result || result.type !== "application-submission-result") return;
+
+    const pending = pendingSubmissions.get(result.requestId);
+    const isAppsScriptOrigin =
+      event.origin === "https://script.google.com" ||
+      event.origin === "https://script.googleusercontent.com" ||
+      (event.origin.startsWith("https://") &&
+        event.origin.endsWith("-script.googleusercontent.com"));
+    // Apps Script can wrap its HTML response in another Google-origin iframe.
+    // The trusted origin and unpredictable request ID identify the response.
+    if (!pending || !isAppsScriptOrigin) return;
+
+    finishSubmission(result.requestId, result.success === true, true);
+  });
+
   /**
-   * Handle a valid form submission.
-   * Currently: show a local success state + WhatsApp link.
-   *
-   * To wire up real email delivery:
-   *   1. Sign up at https://formspree.io (free tier = 50 submissions/month)
-   *   2. Create a form and copy your endpoint, e.g. https://formspree.io/f/xnqkyzab
-   *   3. Replace this function body with:
-   *
-   *      const data = new FormData(form);
-   *      const res = await fetch("https://formspree.io/f/YOUR_ID", {
-   *        method: "POST",
-   *        body: data,
-   *        headers: { Accept: "application/json" },
-   *      });
-   *      if (res.ok) { // show success } else { // show error }
-   *
+   * Submit a valid form through a hidden iframe so the static site can
+   * receive an Apps Script postMessage result without cross-origin fetch.
    * @param {HTMLFormElement} form
    */
   function handleFormSubmit(form) {
-    const data     = new FormData(form);
-    const fullName = data.get("fullName") || "there";
-    const status   = form.querySelector(".form-status");
+    if (hasSubmitted) {
+      showFormError(form, "Your details have already been submitted.");
+      return;
+    }
+    if (submissionInProgress) {
+      showFormError(form, "Your details are still being submitted. Please wait.");
+      return;
+    }
 
-    // Sanitise the name for safe HTML insertion (strip < and >)
-    const safeName = String(fullName).replace(/[<>]/g, "");
+    let endpoint;
+    if (typeof applicationEndpoint !== "string" || !applicationEndpoint.trim()) {
+      showFormError(form, "The application service is not configured. Please contact us directly.");
+      return;
+    }
 
-    // Show success message with inline WhatsApp link
-    status.className   = "form-status is-success";
-    status.innerHTML   = `Thanks, ${safeName}. We received your interest and will contact you about the free Python lessons. <a href="${whatsappUrl}" target="_blank" rel="noopener">Continue on WhatsApp</a>`;
+    try {
+      endpoint = new URL(applicationEndpoint);
+    } catch (error) {
+      showFormError(form, "The application service is not configured. Please contact us directly.");
+      return;
+    }
 
-    // Disable submit and lock fields so the user can't re-submit
-    form.querySelector('button[type="submit"]').disabled = true;
-    form.querySelectorAll("input, select, textarea").forEach((field) => {
-      field.setAttribute("readonly", "readonly");
-    });
+    if (
+      endpoint.protocol !== "https:" ||
+      endpoint.hostname !== "script.google.com" ||
+      !/^\/macros\/s\/[^/]+\/exec$/.test(endpoint.pathname)
+    ) {
+      showFormError(form, "The application service is not configured correctly. Please contact us.");
+      return;
+    }
 
-    // Hide the floating CTA once a form is submitted
-    if (floatingCta) floatingCta.classList.remove("is-visible");
+    const button = form.querySelector('button[type="submit"]');
+    if (!button) {
+      showFormError(form, "The form could not be submitted. Please contact us.");
+      return;
+    }
+
+    clearFormError(form);
+    submissionInProgress = true;
+    const buttonLabel = button.textContent;
+    button.disabled = true;
+    button.textContent = "Saving your details...";
+    form.setAttribute("aria-busy", "true");
+
+    const requestId = window.crypto?.randomUUID
+      ? window.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    let requestField = form.querySelector('input[name="requestId"]');
+    if (!requestField) {
+      requestField = document.createElement("input");
+      requestField.type = "hidden";
+      requestField.name = "requestId";
+      form.append(requestField);
+    }
+    requestField.value = requestId;
+
+    const frame = document.createElement("iframe");
+    frame.name = `application-submission-${requestId}`;
+    frame.title = "Form submission response";
+    frame.hidden = true;
+    frame.tabIndex = -1;
+    document.body.append(frame);
+
+    const timeout = window.setTimeout(
+      () => finishSubmission(requestId, false, false),
+      30000
+    );
+    pendingSubmissions.set(requestId, { form, button, buttonLabel, frame, timeout });
+
+    form.action = endpoint.href;
+    form.method = "post";
+    form.target = frame.name;
+
+    try {
+      form.submit();
+    } catch (error) {
+      console.error("Could not submit the form.", error);
+      finishSubmission(requestId, false, true);
+    }
   }
 
   // Wire up all .js-reserve-form instances
@@ -271,6 +380,7 @@
     form.addEventListener("input", (event) => {
       if (event.target.matches("input, select, textarea")) {
         event.target.removeAttribute("aria-invalid");
+        clearFormError(form);
       }
     });
 
